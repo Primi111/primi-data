@@ -6,7 +6,8 @@
   const data = JSON.parse(document.getElementById('pd-municipal-data').textContent);
   const old = document.getElementById('vista-nombres');
   const quiz = document.getElementById('vista-listillo');
-  const nav = ['pd-nav-names','pd-nav-towns','pd-nav-quiz'].map(id=>document.getElementById(id));
+  const health = document.getElementById('vista-salud');
+  const nav = ['pd-nav-names','pd-nav-towns','pd-nav-quiz','pd-nav-health'].map(id=>document.getElementById(id));
   const selects = ['pd-a','pd-b'].map(id=>document.getElementById(id));
   const links = Array.from(panel.querySelectorAll('button[data-pair]'));
   const byId = id=>document.getElementById(id);
@@ -43,9 +44,9 @@
   }
   function show() {
     const [page,a,b,y]=location.hash.slice(1).split('/');
-    const on=page==='municipios', atQuiz=page==='listillo';
-    panel.hidden=!on;old.hidden=on||atQuiz;quiz.hidden=!atQuiz;
-    nav.forEach((link,i)=>{if((atQuiz?2:Number(on))===i)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
+    const on=page==='municipios', atQuiz=page==='listillo', atHealth=page==='salud';
+    panel.hidden=!on;old.hidden=on||atQuiz||atHealth;quiz.hidden=!atQuiz;if(health)health.hidden=!atHealth;
+    nav.forEach((link,i)=>{if(!link)return;if((atHealth?3:atQuiz?2:Number(on))===i)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
     if(atQuiz)startQuiz();
     if(on) {
       if(Object.hasOwn(data,a)&&Object.hasOwn(data,b))pair=[a,b];
@@ -255,4 +256,81 @@
   }
   window.addEventListener('hashchange',show);
   show();
+})();
+
+/* Radar respiratorio. Las dos series vienen del mismo informe andaluz. */
+(() => {
+  const by = id => document.getElementById('pd-health-'+id);
+  if (!by('scope')) return; // Compatible con el HTML anterior si el navegador conserva la caché.
+  const snapshot = JSON.parse(by('data').textContent);
+  const viruses = ['Gripe','COVID-19','VRS'];
+  const colors = ['#9b410b','#1b65a3','#10705c'];
+  const dashes = ['','7 4','2 4'];
+  const decimal = new Intl.NumberFormat('es-ES',{minimumFractionDigits:1,maximumFractionDigits:1});
+  const dates = new Intl.DateTimeFormat('es-ES',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'});
+  const recent = snapshot.series.primaria.at(-1);
+  const scope = by('scope'), week = by('week'), metric = by('metric');
+  const label = row => 'Semana '+row[0]+' de '+snapshot.year;
+  const lastDay = row => dates.format(new Date(row[2]+'T00:00:00Z'));
+  const day = iso => dates.format(new Date(iso+'T00:00:00Z'));
+  function node(tag,text){const n=document.createElement(tag);if(text!=null)n.textContent=text;return n;}
+  function svgNode(tag,attrs,text){
+    const n=document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);
+    if(text!=null)n.textContent=text;return n;
+  }
+  for(const row of snapshot.series.primaria.slice().reverse()){
+    const option=node('option',label(row));option.value=row[0];week.append(option);
+  }
+  by('stamp').textContent='Última semana incorporada: '+recent[0]+'/'+snapshot.year+' · hasta el '+lastDay(recent)+'.';
+  function draw(){
+    const series=snapshot.series[scope.value], position=series.findIndex(r=>r[0]===Number(week.value)), row=series[position];
+    const isRate=metric.value==='tasa';
+    const idx=isRate?6:5;
+    const unit=isRate?'Casos estimados por 100.000 habitantes':'Porcentaje de muestras analizadas que dieron positivo';
+    by('period').textContent='Del '+day(row[1])+' al '+lastDay(row)+' · '+row[3]+' muestras analizadas'+(scope.value==='primaria'&&row===series.at(-1)?' · datos sujetos a revisión.':'.');
+    by('units').textContent=unit+'.';
+    by('legend').textContent='Gripe: línea continua · COVID-19: trazos largos · VRS: puntos. La línea vertical señala la semana elegida.';
+    by('source').href=snapshot.report+'#page='+(scope.value==='primaria'?12:16);
+    by('values').replaceChildren(...viruses.map((v,k)=>{
+      const card=node('section');card.style.setProperty('--metric',colors[k]);
+      const prev=series[position-1];
+      const delta=prev?Math.round((row[idx][k]-prev[idx][k])*10)/10:null;
+      const change=delta===null?'Sin semana previa en esta vista':delta===0?'Sin cambio frente a la semana previa':(delta>0?'+':'−')+decimal.format(Math.abs(delta))+(isRate?' por 100.000 hab.':' puntos porcentuales')+' frente a la semana previa';
+      card.append(node('h4',v),node('strong',decimal.format(row[idx][k])+(isRate?'':' %')),node('p',row[4][k]+' de '+row[3]+' muestras positivas'),node('small',change));
+      return card;
+    }));
+    by('table-caption').textContent=scope.selectedOptions[0].textContent+' · '+unit;
+    by('table').replaceChildren(...series.map(r=>{
+      const tr=node('tr'), th=node('th',String(r[0]));th.scope='row';
+      tr.append(th,node('td',r[3]),...r[idx].map(v=>node('td',decimal.format(v))));
+      return tr;
+    }));
+    const max=Math.max(...series.flatMap(r=>r[idx]));
+    const mag=Math.pow(10,Math.floor(Math.log10(max||1)));
+    const step=([1,2,2.5,5,10].find(s=>s*mag/4>=max/4)||10)*mag/4;
+    const high=4*step, x=i=>48+i*39, y=v=>158-132*v/high;
+    const svg=svgNode('svg',{viewBox:'0 0 344 183',role:'img','aria-label':'Evolución semanal de gripe, COVID-19 y VRS. Valores exactos en la tabla.'});
+    for(let i=0;i<=4;i++){
+      const v=i*step, cy=y(v);
+      svg.append(svgNode('line',{x1:48,x2:321,y1:cy,y2:cy,stroke:'#d7e4ea'}),svgNode('text',{x:40,y:cy+4,'text-anchor':'end',fill:'#40586b','font-size':10},new Intl.NumberFormat('es-ES',{maximumFractionDigits:3}).format(v)));
+    }
+    series.forEach((r,i)=>svg.append(svgNode('text',{x:x(i),y:176,'text-anchor':'middle',fill:'#40586b','font-size':10},r[0])));
+    svg.append(svgNode('line',{x1:x(position),x2:x(position),y1:24,y2:162,stroke:'#607889','stroke-dasharray':'3 3'}));
+    viruses.forEach((_,k)=>{
+      const d=series.map((r,i)=>(i?'L':'M')+x(i)+' '+y(r[idx][k])).join(' ');
+      svg.append(svgNode('path',{d,fill:'none',stroke:colors[k],'stroke-width':2.5,'stroke-linecap':'round','stroke-dasharray':dashes[k]}),svgNode('circle',{cx:x(position),cy:y(row[idx][k]),r:3.5,fill:colors[k],stroke:'#fff'}));
+    });
+    by('chart').replaceChildren(svg);
+  }
+  for(const select of [scope,week,metric])select.addEventListener('change',draw);
+  by('csv').addEventListener('click',()=>{
+    const fields=['Año','Semana','Inicio','Fin','Ámbito','Muestras','Gripe positivas','COVID-19 positivas','VRS positivas','Gripe positividad %','COVID-19 positividad %','VRS positividad %','Gripe tasa por 100.000','COVID-19 tasa por 100.000','VRS tasa por 100.000'];
+    const rows=snapshot.series[scope.value].map(r=>[snapshot.year,...r.slice(0,3),scope.value,r[3],...r[4],...r[5].map(v=>decimal.format(v)),...r[6].map(v=>decimal.format(v))]);
+    const file=new Blob(['\ufeff'+[fields,...rows].map(r=>r.join(';')).join('\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'});
+    const url=URL.createObjectURL(file), a=node('a');
+    a.href=url;a.download='primi-data-radar-'+scope.value+'-'+snapshot.year+'.csv';document.body.append(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),2000);
+  });
+  draw();
 })();
